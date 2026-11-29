@@ -3,10 +3,17 @@
 基于 **Spring Boot + AgentScope** 的智能图书馆助手。用 ReAct 架构让大模型自主调度五个图书工具，内置基于向量检索的语义推荐（RAG），并提供 OpenAI 兼容的对话接口。
 
 [![CI](https://github.com/yelaing/smart-library-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/yelaing/smart-library-agent/actions/workflows/ci.yml)
+[![Agent Eval](https://github.com/yelaing/smart-library-agent/actions/workflows/eval.yml/badge.svg)](https://github.com/yelaing/smart-library-agent/actions/workflows/eval.yml)
 [![Java](https://img.shields.io/badge/Java-17-orange.svg)](https://adoptium.net/)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.0.4-green.svg)](https://spring.io/projects/spring-boot)
 [![AgentScope](https://img.shields.io/badge/AgentScope-1.0.12-blue.svg)](https://github.com/agentscope-ai/agentscope-java)
 [![Coverage](https://img.shields.io/badge/coverage-95%25-brightgreen.svg)](#测试与代码质量)
+
+## 演示
+
+![聊天演示](docs/demo.gif)
+
+一次语义推荐：用户只给主题，Agent 调用 `recommend_book` 检索馆藏，返回三本书的 ISBN、在馆状态与位置。
 
 ## 核心亮点
 
