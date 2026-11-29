@@ -1,0 +1,49 @@
+name: Agent Eval
+
+on:
+  schedule:
+    # 每天 02:00 UTC（北京 10:00）跑一次真实模型评估，盯住提示词/模型漂移
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+jobs:
+  eval:
+    name: 黄金集回归（真实 qwen-plus）
+    runs-on: ubuntu-latest
+    env:
+      DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: maven
+
+      # fork 或未配置 secret 时跳过而不是报密钥缺失，避免 nightly 常红
+      - name: 检查 DASHSCOPE_API_KEY
+        id: key
+        run: |
+          if [ -z "$DASHSCOPE_API_KEY" ]; then
+            echo "::warning::未配置 DASHSCOPE_API_KEY，本次跳过评估"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # eval tag 默认被 surefire 排除，-Peval 切换为只跑 eval 组
+      - name: Run golden set
+        if: steps.key.outputs.ready == 'true'
+        run: mvn -B -Peval test -Dtest=EvalRunnerTest
+
+      - name: Upload eval report
+        if: always() && steps.key.outputs.ready == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: eval-report
+          path: |
+            target/eval-report.md
+            target/eval-report.json
+          retention-days: 30

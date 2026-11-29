@@ -18,6 +18,9 @@ library:
   vector-init:
     # 不在启动时调用 Embedding 接口，测试全程离线
     enabled: false
+  observability:
+    # 测试不注册全局 Tracer，避免不同 Spring 上下文之间互相污染
+    enabled: false
 
 agentscope:
   dashscope:

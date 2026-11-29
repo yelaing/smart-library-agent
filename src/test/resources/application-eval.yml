@@ -1,0 +1,23 @@
+# 评估：真实模型 + 真实 Embedding，H2 内存库保证每次从相同种子数据出发
+spring:
+  datasource:
+    url: jdbc:h2:mem:eval;MODE=MySQL;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+  jpa:
+    database-platform: org.hibernate.dialect.H2Dialect
+    hibernate:
+      ddl-auto: create-drop
+
+library:
+  vector-init:
+    enabled: true
+  observability:
+    # 评估用 RecordingTracer 单独采集，不注册生产指标 Tracer
+    enabled: false
+
+eval:
+  # 2026-11-29 基线 59/60（98.3%）；门禁留 6 条用例的模型波动余量
+  min-pass-rate: 0.9
+  timeout-seconds: 120

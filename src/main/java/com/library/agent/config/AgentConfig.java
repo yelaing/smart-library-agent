@@ -58,13 +58,21 @@ public class AgentConfig {
         return builder.build();
     }
 
+    /**
+     * 抽成独立 Bean：Agent 的 Toolkit 和 MCP Server 复用同一套工具实现，
+     * 避免两处各 new 一份、以后改参数校验时漏改。
+     */
     @Bean
-    public Toolkit toolkit(BookRepository bookRepository,
-                           BorrowRecordRepository borrowRecordRepository,
-                           TransactionTemplate transactionTemplate,
-                           RecommendationService recommendationService) {
-        LibraryTool libraryTool = new LibraryTool(bookRepository, borrowRecordRepository, transactionTemplate,
+    public LibraryTool libraryTool(BookRepository bookRepository,
+                                   BorrowRecordRepository borrowRecordRepository,
+                                   TransactionTemplate transactionTemplate,
+                                   RecommendationService recommendationService) {
+        return new LibraryTool(bookRepository, borrowRecordRepository, transactionTemplate,
                 recommendationService);
+    }
+
+    @Bean
+    public Toolkit toolkit(LibraryTool libraryTool) {
         Toolkit toolkit = new Toolkit();
         toolkit.registerTool(libraryTool);
         return toolkit;

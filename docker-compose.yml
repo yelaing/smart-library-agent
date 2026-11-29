@@ -18,6 +18,8 @@ services:
       # 而不是把容器拉起来再崩溃（五个工具只经 LLM tool calling 暴露，缺 key 时服务无任何功能）
       DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:?DASHSCOPE_API_KEY 未配置，请复制 .env.example 为 .env 并填入百炼 API Key}
       SILICONFLOW_API_KEY: ${SILICONFLOW_API_KEY:-}
+      # 留空则 /mcp 不鉴权；公网部署必须设置
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
     depends_on:
       mysql:
         condition: service_healthy
