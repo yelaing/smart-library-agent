@@ -561,6 +561,13 @@ function escapeHtml(text) {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+// 只渲染助手回复里最常见的加粗和换行；先转义 HTML，避免模型输出被当成标签执行
+function renderMarkdown(text) {
+  return escapeHtml(text)
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\n/g, '<br>');
+}
+
 function setLoading(v) {
   loading = v;
   sendBtn.disabled = v;
@@ -609,7 +616,7 @@ async function send() {
           const chunk = JSON.parse(data);
           const content = chunk.choices?.[0]?.delta?.content;
           // AgentScope 流式适配器会把工具执行结果以 "[Tool: 名称] 内容" 作为一个 content 分片发出，页面只展示最终回答
-          if (content && !content.startsWith('[Tool: ')) { fullText += content; bubble.textContent = fullText; }
+          if (content && !content.startsWith('[Tool: ')) { fullText += content; bubble.innerHTML = renderMarkdown(fullText); }
           if (chunk.choices?.[0]?.finish_reason) bubble.classList.remove('streaming');
         } catch (e) {}
       }
