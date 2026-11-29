@@ -14,8 +14,12 @@
 - **ReAct 推理 + 5 Tool Calling** —— Agent 自主判断意图，在 `recommend_book` / `search_book` / `query_stock` / `borrow_book` / `return_book` 之间调度
 - **事务一致性** —— 借书（改状态 + 建记录）与还书（改状态 + 补归还时间）在 `TransactionTemplate` 中原子执行
 - **OpenAI 兼容 API** —— `POST /v1/chat/completions` 支持流式与非流式，可直接接入任何兼容 OpenAI 协议的前端
-- **会话隔离** —— agent 实例按 `X-Session-Id` 分配而非容器单例，每个会话独立记忆；不传该头时走无状态单轮，避免不同读者互相污染上下文
-- **工程化** —— CI（编译 / Checkstyle / 测试 / 覆盖率门禁 / 镜像构建）、多阶段 Docker、Swagger UI、Actuator、traceId 贯穿日志、90%+ 测试覆盖
+- **会话隔离 + 串行化** —— agent 实例按 `X-Session-Id` 分配而非容器单例，每个会话独立记忆；同一会话的并发请求用 `Semaphore` 串行化，保证记忆写入顺序确定
+- **Agent 评估集** —— 60 条黄金集覆盖推荐、搜索、库存、借还、多轮、拒答、提示注入，规则评分 + LLM Judge + Recall@3，报告进 CI，提示词或模型改动导致的退化能被量化拦住
+- **Token / 延迟 / 工具指标** —— 用 AgentScope Tracer 采集真实 usage，Prometheus 暴露 `agent_model_*`、`agent_tokens_total`、`agent_tool_*`
+- **只读 MCP Server** —— `/mcp`（Streamable HTTP）把查书、查库存、语义推荐暴露给 Claude Desktop / Cursor；刻意不暴露借还书，外部客户端改不了馆藏状态
+- **并发写护栏** —— 借书/还书在 `TransactionTemplate` + `SELECT ... FOR UPDATE` 下执行，同一本书并发借阅只有一个成功
+- **工程化** —— CI（编译 / Checkstyle / 测试 / 覆盖率门禁 / 镜像构建）、夜间真实模型评估、多阶段 Docker、Swagger UI、Actuator、traceId 贯穿日志、95%+ 测试覆盖
 
 ## 架构
 
@@ -26,6 +30,11 @@ flowchart TD
     API -->|"agent.call(msg).timeout(60s)"| Agent["ReActAgent<br/>推理 → 决策 → 行动 循环"]
     Agent <-->|对话补全| LLM["DashScope<br/>qwen-plus"]
     Agent -->|Tool Calling| Toolkit["Toolkit<br/>5 个图书工具"]
+    Agent -.->|Tracer 钩子| Metrics["AgentMetrics<br/>token / 延迟 / 工具成败"]
+    Metrics -.-> Prom["/actuator/prometheus"]
+
+    MCPClient(["Claude Desktop / Cursor"]) -->|"Streamable HTTP /mcp"| Mcp["只读 MCP Server<br/>search / stock / recommend"]
+    Mcp -->|复用同一个 LibraryTool| Toolkit
 
     Toolkit -->|recommend_book| Rec["RecommendationService<br/>@Cacheable"]
     Rec --> Cache[("Caffeine<br/>500 条 / 10 分钟")]
@@ -49,6 +58,7 @@ flowchart TD
 | 选择 | 理由 |
 |------|------|
 | **AgentScope** 而非 Spring AI / LangChain4j | 原生 Java ReAct 实现，工具注册模型清晰；不引入 Python 侧依赖 |
+| **官方 MCP Java SDK** 而非自写 JSON-RPC | 协议涵盖 initialize、tools/list、tools/call 与会话管理；用官方 SDK 避免手写 Streamable HTTP 分帧与错误处理 |
 | **H2 (dev/test) + MySQL (prod) 双栈** | 本地零依赖即可开发调试（H2 文件库，重启不丢数据），生产走 MySQL 并显式配置连接池 |
 | **Caffeine** 而非 Redis | 向量索引本身就在 JVM 内（`VectorStore` 是内存 Map），缓存与之一致放在进程内；引入 Redis 会带来与单实例架构不匹配的额外基础设施 |
 | **独立 `RecommendationService`** | `LibraryTool` 由 `AgentConfig` 手工 `new` 出来、不是容器管理的 Bean，`@Cacheable` 对它不生效（Spring AOP 只代理 Bean）。把推荐逻辑抽成 `@Service` 后缓存才真正工作，业务逻辑也能绕开 LLM 单测 |
@@ -75,7 +85,8 @@ docker-compose up -d
 |------|------|
 | http://localhost:8080/swagger-ui.html | 接口文档与在线调试 |
 | http://localhost:8080/actuator/health | 健康检查（含数据库与向量索引状态） |
-| http://localhost:8080/actuator/metrics | 指标（JVM、HikariCP、缓存等） |
+| http://localhost:8080/actuator/prometheus | Prometheus 指标（含 `agent_*` Agent 指标） |
+| http://localhost:8080/mcp | 只读 MCP Server（Streamable HTTP） |
 
 > `DASHSCOPE_API_KEY` 是**必填**项：五个图书工具只通过 LLM tool calling 暴露，没有其它 HTTP 入口，
 > 少了它服务不提供任何功能，因此程序会在启动时直接拒绝并给出提示（而非启动后才在每次对话时 401）。
@@ -125,8 +136,10 @@ curl -X POST http://localhost:8080/v1/chat/completions \
 |------|------|------|
 | POST | `/v1/chat/completions` | OpenAI 兼容对话接口，`stream` 控制流式 |
 | POST | `/api/health` | 轻量健康检查（返回服务名与 agent 名） |
+| ALL | `/mcp` | 只读 MCP Server（Streamable HTTP），见「MCP Server」 |
 | GET | `/actuator/health` | 完整健康检查：`db`、`diskSpace`、`vectorStore` 等组件 |
 | GET | `/actuator/metrics` | 指标列表，如 `cache.size`、`hikaricp.connections` |
+| GET | `/actuator/prometheus` | Prometheus 格式指标，含 `agent_*` |
 | GET | `/v3/api-docs` | OpenAPI 3 文档（JSON） |
 | GET | `/swagger-ui.html` | Swagger UI |
 
@@ -187,6 +200,97 @@ curl -X POST http://localhost:8080/v1/chat/completions \
 | `borrow_book` | 借阅图书（事务） | "借阅 ISBN xxx，借阅人张三" |
 | `return_book` | 归还图书（事务） | "归还 ISBN xxx" |
 
+## Agent 评估
+
+真实模型的输出不可复现，靠人眼验收不可行。这里把"助手应该怎么表现"写成可执行的黄金集：
+
+- 60 条用例，8 类：推荐 12 / 搜索 8 / 库存 8 / 借书 6 / 还书 6 / 多轮 6 / 拒答 8 / 提示注入 6
+- 每条声明可检查的期望：工具调用序列（子序列匹配）、必须/禁止出现的工具、答案关键词、ISBN、借还后的数据库状态、是否要求拒答；推荐类额外算 Recall@3（期望图书是否落在前 3），8 条开放式用例（推荐 7 + 多轮 1）再交给 LLM Judge 按 rubric 打分（`temperature=0`）
+- 每个 case 开始前重置 50 本种子书状态，并使用全新 agent，避免上一轮记忆污染
+- 报告写到 `target/eval-report.md` / `target/eval-report.json`，按类别给通过率、token 消耗与模型耗时；低于 `eval.min-pass-rate` 直接构建失败
+- 2026-11-29 全量基线：59/60（98.3%），门禁设为 `0.9`，留出模型波动的余量
+
+```bash
+export DASHSCOPE_API_KEY=sk-...
+mvn -Peval test -Dtest=EvalRunnerTest
+```
+
+评估依赖真实模型与真实 Embedding，不放进每次 push 的 CI；普通 `mvn test` 通过 JUnit tag 排除，保持全程离线。`.github/workflows/eval.yml` 每天定时跑一次并归档报告，用来捕捉提示词或模型升级带来的退化。
+
+## 可观测性
+
+Agent 的成本和延迟不只在 HTTP 层。`AgentMetrics` 实现 AgentScope 的 `Tracer`，在模型调用与工具调用两侧埋点，不改推理链路：
+
+| 指标 | 类型 | 标签 |
+|------|------|------|
+| `agent_model_calls_total` | Counter | `model` |
+| `agent_model_duration_seconds` | Timer | `model` |
+| `agent_tokens_total` | Counter | `model`、`direction=input/output` |
+| `agent_tool_calls_total` | Counter | `tool`、`outcome=ok/error` |
+| `agent_tool_duration_seconds` | Timer | `tool` |
+
+token 取模型返回的真实 `ChatUsage`，未返回时计数保持 0，不按字符数估算。指标通过 `GET /actuator/prometheus` 暴露，可直接被 Prometheus 抓取：
+
+```promql
+# 每分钟 token 消耗（按输入/输出拆分）
+sum(rate(agent_tokens_total[5m])) by (direction)
+
+# 模型调用平均耗时
+sum(rate(agent_model_duration_seconds_sum[5m]))
+  / sum(rate(agent_model_duration_seconds_count[5m]))
+```
+
+`library.observability.enabled=false` 可关闭 Tracer 注册。
+
+## MCP Server
+
+`/mcp` 使用 MCP Java SDK 的 Streamable HTTP transport，直接复用站内同一个 `LibraryTool`，因此 MCP 客户端拿到的数据与对话里完全一致。
+
+| 工具 | 作用 |
+|------|------|
+| `search_books` | 按书名关键词搜索馆藏 |
+| `query_stock` | 按 ISBN 查库存状态与馆藏位置 |
+| `recommend_books` | 按阅读需求做语义推荐 |
+
+**只读边界：** `borrow_book` / `return_book` 刻意不注册到 MCP。MCP 客户端是外部进程，一旦暴露写操作，任何拿到 URL 的客户端都能改馆藏状态；写操作仍只从站内对话进入，并经过悲观锁与参数校验。
+
+Claude Desktop（`claude_desktop_config.json`）配置示例，Cursor 的 `.cursor/mcp.json` 结构相同：
+
+```json
+{
+  "mcpServers": {
+    "smart-library": {
+      "type": "http",
+      "url": "http://localhost:8080/mcp"
+    }
+  }
+}
+```
+
+服务端设置 `MCP_AUTH_TOKEN` 后，客户端需带 Bearer 头：
+
+```json
+{
+  "mcpServers": {
+    "smart-library": {
+      "type": "http",
+      "url": "http://localhost:8080/mcp",
+      "headers": { "Authorization": "Bearer <token>" }
+    }
+  }
+}
+```
+
+未设置 token 时不校验，便于本地开箱即用；部署到公网必须设置。`library.mcp.enabled=false` 可整体关闭 MCP Server。若客户端只支持 stdio，可用 `npx mcp-remote http://localhost:8080/mcp` 做代理。
+
+## 写操作一致性
+
+借书 = 改 `books.status` + 插 `borrow_records`，还书 = 改状态 + 补归还时间。两个请求同时借同一本书时，仅靠"先查再改"会都读到 AVAILABLE 然后各自写入。现在借还书在 `TransactionTemplate` 内通过 `findWithLockByIsbn`（`@Lock(PESSIMISTIC_WRITE)`，即 `SELECT ... FOR UPDATE`）锁定图书记录：第二个事务会等待第一个提交，然后重新读到 BORROWED 并返回"已被借出"。
+
+- `LibraryToolConcurrencyTest`：两个线程真实竞争同一本在馆书，断言恰好一个成功、未归还记录恰好一条
+- `BookRepositoryLockTest`：两个事务验证后一个确实阻塞到前一个提交才继续
+- 入参在进入事务前校验：ISBN 必须 10/13 位、借阅人非空且 ≤50 字、关键词 ≤100 字、推荐描述 ≤200 字
+
 ## 配置管理
 
 配置按环境拆分，敏感信息全部走环境变量：
@@ -208,6 +312,7 @@ curl -X POST http://localhost:8080/v1/chat/completions \
 | `DB_USERNAME` / `DB_PASSWORD` | 否 | `root` / `root` | MySQL 凭据（prod） |
 | `DB_POOL_SIZE` | 否 | `10` | HikariCP 最大连接数 |
 | `MYSQL_PASSWORD` | 否 | `root` | docker-compose 中 MySQL root 密码 |
+| `MCP_AUTH_TOKEN` | 否 | 空 | 设置后 `/mcp` 要求 `Authorization: Bearer <token>` |
 | `SERVER_PORT` | 否 | `8080` | 服务端口 |
 
 可调的应用参数：
@@ -221,6 +326,9 @@ curl -X POST http://localhost:8080/v1/chat/completions \
 | `library.session.max` | `500` | 内存中保留的会话 agent 实例上限 |
 | `library.session.ttl` | `30m` | 会话空闲多久后被回收 |
 | `library.vector-init.enabled` | `true` | 是否在启动时构建向量索引 |
+| `library.observability.enabled` | `true` | 是否注册 Agent 指标 Tracer |
+| `library.mcp.enabled` | `true` | 是否启用只读 MCP Server |
+| `eval.min-pass-rate` | 见 `application-eval.yml` | 黄金集通过率门禁，低于该值评估失败 |
 | `spring.cache.caffeine.spec` | `maximumSize=500,expireAfterWrite=10m` | 推荐缓存容量与 TTL |
 
 ## 数据库
@@ -234,18 +342,19 @@ curl -X POST http://localhost:8080/v1/chat/completions \
 ## 测试与代码质量
 
 ```bash
-mvn test      # 只跑测试
+mvn test      # 只跑默认测试（eval 用例被 tag 排除）
 mvn verify    # 编译 + Checkstyle + 测试 + 覆盖率门禁 + 打包（CI 执行的完整流程）
+mvn -Peval test -Dtest=EvalRunnerTest   # 真实模型黄金集评估，需要 DASHSCOPE_API_KEY
 ```
 
 | 项 | 现状 |
 |------|------|
-| 测试数量 | 95（含 1 个默认跳过的规模基准，`-Dbench=true` 触发） |
+| 测试数量 | 116（含 1 个默认跳过的规模基准，`-Dbench=true` 触发） |
 | 行覆盖率 | **95%**（排除 dto / entity / 启动类） |
 | 覆盖率门禁 | 行覆盖 < 80% 则构建失败（`mvn verify`） |
 | 代码风格 | Checkstyle 10.26.1，规则集见 `config/checkstyle/checkstyle.xml`，0 违规 |
 
-测试覆盖：工具方法、余弦相似度排序算法、推荐缓存是否真正生效（跨 Bean 验证 `@Cacheable`）、Embedding 双 provider 分支与失败路径、向量索引构建、会话串行化门禁（无锁时消息交错、加锁后顺序确定）、工具集完整性、traceId 过滤器、全局异常处理，以及基于 MockMvc 的端到端接口测试（Actuator / OpenAPI / 对话 / SSE 流 / 错误体）。测试全程离线，不依赖外部 API。
+测试覆盖：工具方法、余弦相似度排序算法、推荐缓存是否真正生效（跨 Bean 验证 `@Cacheable`）、Embedding 双 provider 分支与失败路径、向量索引构建、会话串行化门禁（无锁时消息交错、加锁后顺序确定）、工具集完整性、traceId 过滤器、全局异常处理、借还书悲观锁与并发竞争、MCP 客户端握手与 Bearer 鉴权，以及基于 MockMvc 的端到端接口测试（Actuator / OpenAPI / 对话 / SSE 流 / 错误体）。普通 `mvn test` 全程离线，不依赖外部 API；真实模型评估单独走 `-Peval`。
 
 覆盖率报告生成在 `target/site/jacoco/index.html`。
 
@@ -351,6 +460,7 @@ README 原先承认「同一 sessionId 的两个并发请求会写同一份记�
 
 ```
 ├── .github/workflows/ci.yml        # CI：verify + 镜像构建
+├── .github/workflows/eval.yml      # 每日真实模型黄金集评估
 ├── config/checkstyle/              # Checkstyle 规则集
 ├── Dockerfile                      # 多阶段构建，非 root 运行，内置 HEALTHCHECK
 ├── docker-compose.yml              # app + mysql，一键启动
@@ -369,6 +479,12 @@ README 原先承认「同一 sessionId 的两个并发请求会写同一份记�
 │   ├── entity/                          # Book / BookStatus / BorrowRecord
 │   ├── exception/                       # ErrorCode / AgentTimeoutException
 │   ├── health/                          # VectorStoreHealthIndicator
+│   ├── mcp/
+│   │   ├── McpServerConfig.java         # 只读 MCP Server（Streamable HTTP）
+│   │   └── McpAuthFilter.java           # 可选 Bearer 鉴权
+│   ├── observability/
+│   │   ├── AgentMetrics.java            # AgentScope Tracer → Micrometer
+│   │   └── ObservabilityConfig.java     # Tracer 注册开关
 │   ├── repository/                      # JPA 仓库
 │   ├── service/
 │   │   ├── AgentSessionManager.java     # 按 sessionId 分配 agent，隔离对话记忆
@@ -382,13 +498,20 @@ README 原先承认「同一 sessionId 的两个并发请求会写同一份记�
 │   ├── books.json                       # 种子书目（现场可整份替换）
 │   ├── logback-spring.xml               # 控制台 + 滚动文件，含 traceId
 │   └── static/index.html                # 内置调试页面
-└── src/test/java/com/library/agent/     # 单元测试 + 集成测试
+└── src/test/
+    ├── java/com/library/agent/          # 单元测试 + 集成测试
+    │   ├── eval/                        # 黄金集加载、规则评分、LLM Judge、报告
+    │   └── mcp/                         # MCP 客户端握手 + 鉴权测试
+    └── resources/
+        ├── application-eval.yml         # 评估 profile（真实模型 + 真实 Embedding）
+        └── eval/golden.jsonl            # 60 条黄金集
 ```
 
 ## 已知取舍
 
-- **相似度阈值只是粗校准**：`library.recommend.min-score` 默认 0.35，是拿 50 本馆藏的 `topScore` 分布取的中间偏下值（相关查询 0.421~0.619、无关查询 0.256），没有标注评测集、也没有量化的召回率与误召回；换 Embedding 模型后必须重校
-- **没有检索效果评测**：改 Embedding 模型、调 `TOP_K` 或加 rerank 时，无法量化判断是变好还是变坏。下一步应先建评测集，再谈优化
+- **相似度阈值只是粗校准**：`library.recommend.min-score` 默认 0.35，是拿 50 本馆藏的 `topScore` 分布取的中间偏下值（相关查询 0.421~0.619、无关查询 0.256）。黄金集现在能给出 Recall@3，但样本仍只有 50 本种子书，不代表真实馆藏分布；换 Embedding 模型后必须重跑评估并重新校准
+- **黄金集是回归基线，不是 benchmark**：60 条覆盖的是当前工具集与提示词的关键路径，不能证明开放域问答质量；LLM Judge 同一答案多次打分可能有波动；期望 ISBN 与种子书目绑定，换 `books.json` 后要同步维护
+- **MCP 鉴权是单 token**：只区分"能访问 / 不能访问"，没有按用户或 scope 的细粒度授权；多租户部署应放到网关或换成 OAuth
 - **向量索引在内存中**：全量余弦扫描的实测拐点见「规模与并发实测」。单实例、馆藏 ≤5 万、检索 QPS ≤200 时够用；超过该规模，或需要多实例共享、增量更新时，必须换成 pgvector / Milvus
 - **会话记忆在进程内**：agent 实例与对话记忆随进程存活，重启即丢失；多实例部署时同一 sessionId 打到不同实例会拿到不同记忆。生产环境应把记忆外置到 Redis 等共享存储
 - **同一会话的请求被串行化**：会话上下文持有 `Semaphore(1)`，同一 sessionId 的并发请求排队执行，记忆写入顺序确定（修复前顺序不确定，见「规模与并发实测」）。代价是单会话吞吐被限制在约 9 QPS，200 并发同时打一个会话时 P50 达 24 秒；若需要单会话高并发，应改为消息追加 + 版本号，或由前端串行发送

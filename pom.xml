@@ -24,11 +24,17 @@
         <maven.compiler.parameters>true</maven.compiler.parameters>
         <spring-boot.version>4.0.4</spring-boot.version>
         <agentscope.version>1.0.12</agentscope.version>
+        <mcp.version>0.17.0</mcp.version>
         <dashscope-sdk.version>2.22.9</dashscope-sdk.version>
         <springdoc.version>3.0.3</springdoc.version>
         <jacoco.version>0.8.12</jacoco.version>
         <checkstyle.version>10.26.1</checkstyle.version>
         <maven-checkstyle-plugin.version>3.6.0</maven-checkstyle-plugin.version>
+        <maven-surefire-plugin.version>3.5.4</maven-surefire-plugin.version>
+        <!-- 默认不跑真实模型评估：慢、要 API Key，且结果受模型波动影响。
+             mvn -Peval 时把 test.groups 设为 eval、清空排除项，只跑评估用例。 -->
+        <test.groups></test.groups>
+        <test.excludedGroups>eval</test.excludedGroups>
     </properties>
 
     <dependencyManagement>
@@ -65,6 +71,19 @@
                 <exclusion>
                     <groupId>io.swagger.core.v3</groupId>
                     <artifactId>swagger-annotations</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+        <!-- 只读 MCP Server：把查书/查库存/推荐暴露给 Claude Desktop / Cursor 等 MCP 客户端。
+             依赖的 jackson-databind 版本低于 AgentScope 带来的 2.21.1，排除以免降级。 -->
+        <dependency>
+            <groupId>io.modelcontextprotocol.sdk</groupId>
+            <artifactId>mcp</artifactId>
+            <version>${mcp.version}</version>
+            <exclusions>
+                <exclusion>
+                    <groupId>com.fasterxml.jackson.core</groupId>
+                    <artifactId>jackson-databind</artifactId>
                 </exclusion>
             </exclusions>
         </dependency>
@@ -116,6 +135,11 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
+        <!-- 暴露 /actuator/prometheus：Agent 的 token、模型/工具耗时需要有可抓取的出口 -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-cache</artifactId>
@@ -153,6 +177,15 @@
                         </goals>
                     </execution>
                 </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>${maven-surefire-plugin.version}</version>
+                <configuration>
+                    <groups>${test.groups}</groups>
+                    <excludedGroups>${test.excludedGroups}</excludedGroups>
+                </configuration>
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
@@ -233,4 +266,14 @@
             </plugin>
         </plugins>
     </build>
+
+    <profiles>
+        <profile>
+            <id>eval</id>
+            <properties>
+                <test.groups>eval</test.groups>
+                <test.excludedGroups></test.excludedGroups>
+            </properties>
+        </profile>
+    </profiles>
 </project>

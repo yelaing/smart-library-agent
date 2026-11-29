@@ -72,6 +72,24 @@ class LibraryToolTest {
     }
 
     @Test
+    @DisplayName("搜索图书 - 关键词为空时提示输入")
+    void searchBook_shouldRejectBlankKeyword() {
+        String result = libraryTool.searchBook("  ");
+
+        assertTrue(result.contains("请输入书名关键词"));
+        verifyNoInteractions(bookRepository);
+    }
+
+    @Test
+    @DisplayName("搜索图书 - 关键词过长时提示缩短")
+    void searchBook_shouldRejectTooLongKeyword() {
+        String result = libraryTool.searchBook("Java".repeat(30));
+
+        assertTrue(result.contains("关键词过长"));
+        verifyNoInteractions(bookRepository);
+    }
+
+    @Test
     @DisplayName("查询库存 - ISBN 存在时返回图书信息")
     void queryStock_shouldReturnBookInfo_whenIsbnExists() {
         when(bookRepository.findByIsbn("9787111636996")).thenReturn(Optional.of(
@@ -87,18 +105,27 @@ class LibraryToolTest {
     @Test
     @DisplayName("查询库存 - ISBN 不存在时返回未找到")
     void queryStock_shouldReturnNotFound_whenIsbnNotExists() {
-        when(bookRepository.findByIsbn("000")).thenReturn(Optional.empty());
+        when(bookRepository.findByIsbn("9780000000000")).thenReturn(Optional.empty());
 
-        String result = libraryTool.queryStock("000");
+        String result = libraryTool.queryStock("9780000000000");
 
         assertTrue(result.contains("未找到"));
+    }
+
+    @Test
+    @DisplayName("查询库存 - ISBN 格式非法时直接拒绝")
+    void queryStock_shouldRejectInvalidIsbn() {
+        String result = libraryTool.queryStock("000");
+
+        assertTrue(result.contains("格式不正确"));
+        verifyNoInteractions(bookRepository);
     }
 
     @Test
     @DisplayName("借书 - 图书在馆时借阅成功")
     void borrowBook_shouldSucceed_whenBookAvailable() {
         Book book = new Book("9787111636996", "Spring实战", "Craig Walls", BookStatus.AVAILABLE, "A区-3排-12号");
-        when(bookRepository.findByIsbn("9787111636996")).thenReturn(Optional.of(book));
+        when(bookRepository.findWithLockByIsbn("9787111636996")).thenReturn(Optional.of(book));
 
         String result = libraryTool.borrowBook("9787111636996", "张三");
 
@@ -111,19 +138,46 @@ class LibraryToolTest {
     @Test
     @DisplayName("借书 - 图书不存在时借阅失败")
     void borrowBook_shouldFail_whenBookNotFound() {
-        when(bookRepository.findByIsbn("000")).thenReturn(Optional.empty());
+        when(bookRepository.findWithLockByIsbn("9780000000000")).thenReturn(Optional.empty());
 
-        String result = libraryTool.borrowBook("000", "张三");
+        String result = libraryTool.borrowBook("9780000000000", "张三");
 
         assertTrue(result.contains("借阅失败"));
         assertTrue(result.contains("未找到"));
     }
 
     @Test
+    @DisplayName("借书 - ISBN 格式非法时直接拒绝")
+    void borrowBook_shouldRejectInvalidIsbn() {
+        String result = libraryTool.borrowBook("000", "张三");
+
+        assertTrue(result.contains("格式不正确"));
+        verifyNoInteractions(bookRepository);
+    }
+
+    @Test
+    @DisplayName("借书 - 借阅人为空时直接拒绝")
+    void borrowBook_shouldRejectBlankBorrower() {
+        String result = libraryTool.borrowBook("9787111636996", " ");
+
+        assertTrue(result.contains("请提供借阅人姓名"));
+        verifyNoInteractions(bookRepository);
+    }
+
+    @Test
+    @DisplayName("借书 - 借阅人姓名过长时直接拒绝")
+    void borrowBook_shouldRejectTooLongBorrower() {
+        String result = libraryTool.borrowBook("9787111636996", "张".repeat(51));
+
+        assertTrue(result.contains("不能超过 50"));
+        verifyNoInteractions(bookRepository);
+    }
+
+    @Test
     @DisplayName("借书 - 图书已借出时借阅失败")
     void borrowBook_shouldFail_whenAlreadyBorrowed() {
         Book book = new Book("9787111636996", "Spring实战", "Craig Walls", BookStatus.BORROWED, "A区-3排-12号");
-        when(bookRepository.findByIsbn("9787111636996")).thenReturn(Optional.of(book));
+        when(bookRepository.findWithLockByIsbn("9787111636996")).thenReturn(Optional.of(book));
 
         String result = libraryTool.borrowBook("9787111636996", "张三");
 
@@ -136,7 +190,7 @@ class LibraryToolTest {
     void returnBook_shouldSucceed_whenBookIsBorrowed() {
         Book book = new Book("9787111636996", "Spring实战", "Craig Walls", BookStatus.BORROWED, "A区-3排-12号");
         book.setId(1L);
-        when(bookRepository.findByIsbn("9787111636996")).thenReturn(Optional.of(book));
+        when(bookRepository.findWithLockByIsbn("9787111636996")).thenReturn(Optional.of(book));
         BorrowRecord record = new BorrowRecord(book, "张三");
         when(borrowRecordRepository.findTopByBookIdAndReturnDateIsNullOrderByBorrowDateDesc(1L))
                 .thenReturn(Optional.of(record));
@@ -151,24 +205,51 @@ class LibraryToolTest {
     @Test
     @DisplayName("还书 - 图书不存在时归还失败")
     void returnBook_shouldFail_whenBookNotFound() {
-        when(bookRepository.findByIsbn("000")).thenReturn(Optional.empty());
+        when(bookRepository.findWithLockByIsbn("9780000000000")).thenReturn(Optional.empty());
 
-        String result = libraryTool.returnBook("000");
+        String result = libraryTool.returnBook("9780000000000");
 
         assertTrue(result.contains("归还失败"));
         assertTrue(result.contains("未找到"));
     }
 
     @Test
+    @DisplayName("还书 - ISBN 格式非法时直接拒绝")
+    void returnBook_shouldRejectInvalidIsbn() {
+        String result = libraryTool.returnBook("000");
+
+        assertTrue(result.contains("格式不正确"));
+        verifyNoInteractions(bookRepository);
+    }
+
+    @Test
     @DisplayName("还书 - 图书未借出时归还失败")
     void returnBook_shouldFail_whenBookNotBorrowed() {
         Book book = new Book("9787111636996", "Spring实战", "Craig Walls", BookStatus.AVAILABLE, "A区-3排-12号");
-        when(bookRepository.findByIsbn("9787111636996")).thenReturn(Optional.of(book));
+        when(bookRepository.findWithLockByIsbn("9787111636996")).thenReturn(Optional.of(book));
 
         String result = libraryTool.returnBook("9787111636996");
 
         assertTrue(result.contains("归还失败"));
         assertTrue(result.contains("无需归还"));
+    }
+
+    @Test
+    @DisplayName("语义推荐 - 需求描述为空时提示输入")
+    void recommendBook_shouldRejectBlankQuery() {
+        String result = libraryTool.recommendBook(" ");
+
+        assertTrue(result.contains("请描述"));
+        verifyNoInteractions(recommendationService);
+    }
+
+    @Test
+    @DisplayName("语义推荐 - 需求描述过长时提示缩短")
+    void recommendBook_shouldRejectTooLongQuery() {
+        String result = libraryTool.recommendBook("书".repeat(201));
+
+        assertTrue(result.contains("描述过长"));
+        verifyNoInteractions(recommendationService);
     }
 
     @Test
