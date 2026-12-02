@@ -4,7 +4,7 @@ import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import io.agentscope.core.ReActAgent;
 import io.agentscope.core.memory.InMemoryMemory;
-import io.agentscope.core.model.DashScopeChatModel;
+import io.agentscope.core.model.Model;
 import io.agentscope.core.tool.Toolkit;
 import java.time.Duration;
 import java.util.concurrent.Semaphore;
@@ -27,12 +27,12 @@ public class AgentSessionManager {
     private static final Logger log = LoggerFactory.getLogger(AgentSessionManager.class);
 
     private final Cache<String, SessionContext> contexts;
-    private final DashScopeChatModel model;
+    private final Model model;
     private final Toolkit toolkit;
     private final String agentName;
     private final String sysPrompt;
 
-    public AgentSessionManager(DashScopeChatModel model,
+    public AgentSessionManager(Model model,
                                Toolkit toolkit,
                                @Value("${agentscope.agent.name:图书馆助手}") String agentName,
                                @Value("${agentscope.agent.sys-prompt:你是学校图书馆的智能助手，帮助读者查书、借书、还书。}")

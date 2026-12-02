@@ -1,0 +1,112 @@
+[
+  {
+    "ticketNo": "IT-2026-000101",
+    "title": "财务共享中心登录用友NC提示账号被锁定",
+    "description": "今早 8:40 开始，财务部 3 个人都登不上 NC，提示「账号已锁定，请联系管理员」。昨天下午改过密码。影响月结进度。",
+    "category": "系统不可用",
+    "priority": "P1",
+    "status": "IN_PROGRESS",
+    "reporterName": "张敏",
+    "assigneeName": "陈志远",
+    "assetNo": null
+  },
+  {
+    "ticketNo": "IT-2026-000102",
+    "title": "工位显示器出现竖条纹闪屏",
+    "description": "2 楼东侧 2-17 工位，显示器右下角有绿色竖条纹，动一下线好一点，过一会儿又出来。换过 HDMI 线没用。",
+    "category": "硬件",
+    "priority": "P2",
+    "status": "ASSIGNED",
+    "reporterName": "李昊",
+    "assigneeName": "王海",
+    "assetNo": "MON-2043"
+  },
+  {
+    "ticketNo": "IT-2026-000103",
+    "title": "申请开通生产库只读账号",
+    "description": "数据分析组要做月度报表取数，需要生产库只读权限，账号有效期先按 3 个月申请，走审批流。",
+    "category": "权限申请",
+    "priority": "P3",
+    "status": "OPEN",
+    "reporterName": "周雪",
+    "assigneeName": null,
+    "assetNo": null
+  },
+  {
+    "ticketNo": "IT-2026-000104",
+    "title": "打印机无法连接网络，整层楼打不了单",
+    "description": "3 楼公共打印机显示离线，IP 能 ping 通但 9100 端口连不上，行政和人事都在等打印合同。",
+    "category": "网络",
+    "priority": "P1",
+    "status": "IN_PROGRESS",
+    "reporterName": "郑楠",
+    "assigneeName": "陈志远",
+    "assetNo": "PRT-3011"
+  },
+  {
+    "ticketNo": "IT-2026-000105",
+    "title": "怀疑邮箱被盗，收到大量退信",
+    "description": "凌晨开始收到两百多封退信，还有客户说收到我发的奇怪链接。我本人没有发过。",
+    "category": "账号被盗",
+    "priority": "P0",
+    "status": "PENDING_USER",
+    "reporterName": "何静",
+    "assigneeName": "刘婷",
+    "assetNo": null
+  },
+  {
+    "ticketNo": "IT-2026-000106",
+    "title": "笔记本电池鼓包，外壳已经翘起",
+    "description": "Dell 7490，用了三年，今天发现 C 面翘起来，触控板按不下去了。还能开机但不敢用。",
+    "category": "硬件",
+    "priority": "P1",
+    "status": "ASSIGNED",
+    "reporterName": "孙磊",
+    "assigneeName": "王海",
+    "assetNo": "NB-1187"
+  },
+  {
+    "ticketNo": "IT-2026-000107",
+    "title": "会议室投屏连不上，下午有客户来访",
+    "description": "5 楼大会议室，HDMI 接上没信号，换了接口也不行。下午 3 点有客户演示。",
+    "category": "硬件",
+    "priority": "P1",
+    "status": "RESOLVED",
+    "reporterName": "吴迪",
+    "assigneeName": "王海",
+    "assetNo": "PJT-5008"
+  },
+  {
+    "ticketNo": "IT-2026-000108",
+    "title": "咨询：新入职员工电脑领用流程",
+    "description": "下周有 5 个新同事入职，想提前问下电脑和账号是怎么申请的，需要谁审批。",
+    "category": "咨询",
+    "priority": "P3",
+    "status": "CLOSED",
+    "reporterName": "黄蕾",
+    "assigneeName": "刘婷",
+    "assetNo": null
+  },
+  {
+    "ticketNo": "IT-2026-000109",
+    "title": "共享盘访问报 0x80070035",
+    "description": "研发部访问 \\\\fileserver\\rd 提示找不到网络路径，其他部门正常。昨天还能用。",
+    "category": "网络",
+    "priority": "P2",
+    "status": "IN_PROGRESS",
+    "reporterName": "马超",
+    "assigneeName": "陈志远",
+    "assetNo": null
+  },
+  {
+    "ticketNo": "IT-2026-000110",
+    "title": "考勤机数据未同步到 HR 系统",
+    "description": "本周考勤记录在 HR 系统里查不到，考勤机本地有数据。上周五开始出现。",
+    "category": "软件",
+    "priority": "P2",
+    "status": "ASSIGNED",
+    "reporterName": "杨柳",
+    "assigneeName": "刘婷",
+    "assetNo": "ATT-0002"
+  }
+]

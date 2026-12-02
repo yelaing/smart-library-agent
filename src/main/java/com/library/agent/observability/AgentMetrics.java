@@ -5,7 +5,6 @@ import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.model.ChatModelBase;
 import io.agentscope.core.model.ChatResponse;
 import io.agentscope.core.model.ChatUsage;
-import io.agentscope.core.model.DashScopeChatModel;
 import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.model.ToolSchema;
 import io.agentscope.core.tool.ToolCallParam;
@@ -37,8 +36,9 @@ public class AgentMetrics implements Tracer {
     @Override
     public Flux<ChatResponse> callModel(ChatModelBase model, List<Msg> messages, List<ToolSchema> tools,
                                         GenerateOptions options, Supplier<Flux<ChatResponse>> next) {
-        String modelName = model instanceof DashScopeChatModel dashScope
-                ? dashScope.getModelName() : "other";
+        // 原来用 instanceof DashScopeChatModel 判断，换成 OpenAI 兼容后端后 tag 会变成 "other"，
+        // 指标就看不出模型差异了。Model 接口本身有 getModelName()，直接用它。
+        String modelName = model.getModelName() != null ? model.getModelName() : "other";
         Timer.Sample sample = Timer.start(registry);
         AtomicReference<ChatUsage> usage = new AtomicReference<>();
         return next.get()
