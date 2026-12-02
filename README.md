@@ -1,21 +1,46 @@
-# Smart Library Agent
+# 企业 IT 工单智能助手
 
-基于 **Spring Boot + AgentScope** 的智能图书馆助手。用 ReAct 架构让大模型自主调度五个图书工具，内置基于向量检索的语义推荐（RAG），并提供 OpenAI 兼容的对话接口。
+基于 **Spring Boot + AgentScope** 的企业 IT 服务台助手。用 ReAct 架构让模型自主调度五个工单工具（查单 / 建单 / 查我的工单 / 升级 / 解决），**状态流转与操作权限写在数据模型层，模型只能通过工具接口读写、碰不到数据库**。
 
-[![CI](https://github.com/yelaing/smart-library-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/yelaing/smart-library-agent/actions/workflows/ci.yml)
-[![Agent Eval](https://github.com/yelaing/smart-library-agent/actions/workflows/eval.yml/badge.svg)](https://github.com/yelaing/smart-library-agent/actions/workflows/eval.yml)
+同一套框架另挂了一套图书借阅工具（5 个），作用是**对照实验**：同样的问题，只给模型 1 个工具时它能准确选对，给 10 个工具时它会放弃调用、转去追问用户——工具集规模对模型选择能力的影响，就是这么测出来的。
+
+[![CI](https://github.com/yelaing/it-ticket-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/yelaing/it-ticket-agent/actions/workflows/ci.yml)
+[![Agent Eval](https://github.com/yelaing/it-ticket-agent/actions/workflows/eval.yml/badge.svg)](https://github.com/yelaing/it-ticket-agent/actions/workflows/eval.yml)
 [![Java](https://img.shields.io/badge/Java-17-orange.svg)](https://adoptium.net/)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.0.4-green.svg)](https://spring.io/projects/spring-boot)
 [![AgentScope](https://img.shields.io/badge/AgentScope-1.0.12-blue.svg)](https://github.com/agentscope-ai/agentscope-java)
 [![Coverage](https://img.shields.io/badge/coverage-95%25-brightgreen.svg)](#测试与代码质量)
+[![Local LLM](https://img.shields.io/badge/backend-DashScope%20%7C%20self--hosted-purple)](#本地模型后端)
 
 ## 演示
 
 ![聊天演示](docs/demo.gif)
 
-一次语义推荐：用户只给主题，Agent 调用 `recommend_book` 检索馆藏，返回三本书的 ISBN、在馆状态与位置。
+> GIF 录的是**图书场景**（第二套工具）。工单场景是主要的，实测输出见下。
+
+**工单场景**（命令行实测，模型后端指向本地自部署的 1.5B 微调模型）：
+
+```text
+用户：帮我查一下工单 IT-2026-000101 现在是什么状态，处理人是谁
+
+助手：该工单目前处于「处理中」状态，由陈志远负责处理。
+      由于超出了首次响应 SLA，建议您联系高级管理员进行紧急升级或催办。
+```
+
+状态、处理人、SLA 是否超时三个事实全部来自数据库，不是模型编的。
+
+**图书场景**（GIF 所示）：用户只给主题，Agent 调用 `recommend_book` 检索馆藏，返回三本书的 ISBN、在馆状态与位置。
 
 ## 核心亮点
+
+**工单侧（主场景）**
+
+- **状态机写在枚举里，不是散在 Service 里** —— 7 个状态 + 转移表（`Map<状态, Set<允许的目标状态>>`），非法流转直接抛异常。刻意不给「待处理 → 已解决」的边：跳过「处理中」意味着没有处理记录，事后追责查不到人。转移表比 `switch` 多一个好处——加状态只改数据，不改逻辑
+- **审计日志只追加、不修改** —— 状态变更、派单、升级、评论各写一条 `ticket_logs`，按 `(ticket_id, created_at)` 复合索引查时间线。一旦某条记录能被改，审计就失去意义
+- **SLA 是「首次响应」不是「处理完成」** —— P0/P1/P2/P3 分别 15 分钟 / 1 小时 / 4 小时 / 24 小时；`markResponded()` 只打一次点，重复调用不覆盖，否则统计会被「刷新」掉。分类到默认优先级由规则决定，**模型只能上调不能下调**——升权容易降权难，和现实流程一致
+- **越权在数据层拦，不靠提示词** —— 升级和解决要校验操作人是不是提交人或当前处理人；已关闭的工单改不了状态。模型越权时拿到的是明确的失败原因，由它组织成自然语言告诉用户，而不是静默改掉
+
+**图书侧（第二套工具，用于对照）**
 
 - **RAG 语义推荐** —— 图书简介经 Embedding 向量化后存内存索引，用户说"想学并发编程"时按余弦相似度检索最相关的馆藏，而不是做关键词匹配；低于相似度阈值的命中会被丢弃，宁可如实说"没有相关馆藏"也不拿无关图书凑数
 - **ReAct 推理 + 5 Tool Calling** —— Agent 自主判断意图，在 `recommend_book` / `search_book` / `query_stock` / `borrow_book` / `return_book` 之间调度
@@ -35,7 +60,7 @@ flowchart TD
     User(["👤 用户 / OpenAI 客户端"]) -->|"POST /v1/chat/completions"| Filter["TraceIdFilter<br/>生成/透传 X-Request-Id"]
     Filter --> API["ChatController<br/>OpenAI 兼容接口 + 超时兜底"]
     API -->|"agent.call(msg).timeout(60s)"| Agent["ReActAgent<br/>推理 → 决策 → 行动 循环"]
-    Agent <-->|对话补全| LLM["DashScope<br/>qwen-plus"]
+    Agent <-->|对话补全| LLM["DashScope qwen-plus<br/>或 自部署微调模型<br/>(agentscope.local.base-url)"]
     Agent -->|Tool Calling| Toolkit["Toolkit<br/>5 个图书工具"]
     Agent -.->|Tracer 钩子| Metrics["AgentMetrics<br/>token / 延迟 / 工具成败"]
     Metrics -.-> Prom["/actuator/prometheus"]
@@ -48,6 +73,10 @@ flowchart TD
     Rec --> Emb["EmbeddingService<br/>超时受控的 RestTemplate"]
     Emb -->|"HTTP"| EmbAPI["DashScope text-embedding-v4<br/>或硅基流动 BGE-zh"]
     Rec --> Vec["VectorStore<br/>内存向量索引 + 余弦相似度"]
+
+    Toolkit -->|"query_ticket / create_ticket / list_my_tickets"| TRepo["TicketRepository<br/>findWithLockByTicketNo<br/>悲观写锁"]
+    Toolkit -->|"escalate_ticket / resolve_ticket"| TRepo
+    TRepo --> TDB[("tickets + ticket_logs<br/>状态机 / SLA / 只追加审计")]
 
     Toolkit -->|search_book / query_stock| Repo["BookRepository"]
     Toolkit -->|borrow_book / return_book| Tx["TransactionTemplate<br/>原子操作"]
@@ -77,8 +106,8 @@ flowchart TD
 ### 方式一：Docker Compose（一键启动，含 MySQL）
 
 ```bash
-git clone https://github.com/yelaing/smart-library-agent.git
-cd smart-library-agent
+git clone https://github.com/yelaing/it-ticket-agent.git
+cd it-ticket-agent
 
 cp .env.example .env
 # 编辑 .env，至少填入 DASHSCOPE_API_KEY
@@ -199,6 +228,20 @@ curl -X POST http://localhost:8080/v1/chat/completions \
 
 ## Agent 工具集
 
+**工单工具（主场景，5 个）**
+
+| 工具 | 说明 | 关键约束 |
+|------|------|----------|
+| `query_ticket` | 按工单号查状态、优先级、处理人 + 完整流转时间线 | 工单号必须以 `IT-` 开头，超长拒绝 |
+| `create_ticket` | 建单，分类决定默认优先级 | 标题 ≤200 字；分类非法时落到「咨询」 |
+| `list_my_tickets` | 按提交人查最近的工单（最多 10 条） | 姓名 ≤50 字 |
+| `escalate_ticket` | 升级优先级并记录原因 | **只有提交人或当前处理人能操作**；已关闭的不能升；到 P0 封顶 |
+| `resolve_ticket` | 标记解决并记录处理方案 | **只有当前处理人**；必须走合法状态流转 |
+
+工单号按「当日最大流水号 +1」生成，不用 `count()+1`——删过单之后 count 会回退，生成的号会撞唯一索引；并发撞车由 `ticket_no` 唯一索引兜底。
+
+**图书工具（第二套场景，5 个）**
+
 | 工具 | 说明 | 示例提问 |
 |------|------|----------|
 | `recommend_book` | 语义检索推荐（RAG） | "想学并发编程的书" |
@@ -206,6 +249,56 @@ curl -X POST http://localhost:8080/v1/chat/completions \
 | `query_stock` | 按 ISBN 精确查库存与位置 | "查 ISBN 9787111636996" |
 | `borrow_book` | 借阅图书（事务） | "借阅 ISBN xxx，借阅人张三" |
 | `return_book` | 归还图书（事务） | "归还 ISBN xxx" |
+
+> 工具注册范围可配：`agentscope.tools.scope=ticket|library|all`（默认 all）。
+> 接小模型时建议收窄——见下一节。
+
+## 本地模型后端
+
+模型后端可以一行配置切到自部署的微调模型，工具、状态机、审计、并发控制全部复用：
+
+```yaml
+agentscope:
+  local:
+    base-url: http://127.0.0.1:8000/v1     # 留空则回落到云端 DashScope
+    model-name: qwen2.5-1.5b-cs
+```
+
+对应的是另一个仓库 [domain-llm-service](https://github.com/yelaing/domain-llm-service)：
+Qwen2.5-1.5B + LoRA 微调 + FastAPI 包成 OpenAI 兼容接口。接上之后，Agent 的工具选择由
+这个自己训出来的 1.5B 完成。
+
+### 接本地模型踩的三个坑
+
+**① `Upgrade: h2c` —— 422 报 body 缺失，其实是传输层**
+
+AgentScope 默认发 `Connection: Upgrade, HTTP2-Settings` 做 HTTP/2 明文升级，uvicorn 不支持。
+表现是 FastAPI 回 `422 {"loc":["body"],"type":"missing"}`——看起来像参数问题，但 `curl`
+同一个接口完全正常。抓包看到请求头才定位到。
+
+> 修复：客户端显式锁 `HttpVersion.HTTP_1_1`。
+> **教训：客户端和服务端"各说各话"的 bug，只能抓包，看代码看不出来。**
+
+**② 两条 system prompt 打架**
+
+AgentScope 发了一条工具导向的 system prompt，服务端又硬插了一条"客服人格"的，
+模型被后者带偏——该调工具的时候开始追问"请问您是哪位"。
+
+> 修复：服务端先检查调用方有没有 system，有就不再插入。
+> **教训：拼 prompt 前先看调用方给了什么，别默认自己最懂。**
+
+**③ 工具数量超出小模型的选择能力**
+
+同一个问题、同一份 prompt，只改工具数量：
+
+| 工具数量 | 模型行为 |
+|---|---|
+| 1 个（只有 `query_ticket`） | 准确输出 tool_call ✅ |
+| 10 个（5 图书 + 5 工单） | **放弃调用，改成追问用户** ❌ |
+
+这不是"不会调工具"，是"工具多了选不出来"。1.5B 适合固定几类工具的场景，
+工具集一大就得靠大模型做规划、小模型做生成——**大小模型分工**。
+本项目为此提供了 `agentscope.tools.scope` 开关，接小模型时收窄到 `ticket`。
 
 ## Agent 评估
 
@@ -480,10 +573,16 @@ README 原先承认「同一 sessionId 的两个并发请求会写同一份记�
 │   │   ├── RestTemplateConfig.java      # 带超时的 HTTP 客户端
 │   │   ├── OpenApiConfig.java           # OpenAPI 元信息
 │   │   ├── GlobalExceptionHandler.java  # 统一异常 + 错误码
-│   │   └── DataInitializer.java         # 从 books.json 导入种子书目
+│   │   ├── DataInitializer.java         # 从 books.json 导入种子书目
+│   │   └── TicketDataInitializer.java   # 从 tickets.json 导入种子工单 + 补审计记录
 │   ├── controller/ChatController.java   # OpenAI 兼容接口 + 超时兜底
 │   ├── dto/                             # ChatRequest / ChatResponse / ErrorResponse
-│   ├── entity/                          # Book / BookStatus / BorrowRecord
+│   ├── entity/
+│   │   ├── Ticket.java                  # 工单：SLA 计算 / 状态流转 / 首次响应打点
+│   │   ├── TicketStatus.java            # 7 状态 + 转移表（非 switch）
+│   │   ├── TicketPriority.java          # P0-P3 + 分类到默认优先级的映射
+│   │   ├── TicketLog.java               # 只追加的审计日志
+│   │   ├── Book.java / BookStatus.java / BorrowRecord.java
 │   ├── exception/                       # ErrorCode / AgentTimeoutException
 │   ├── health/                          # VectorStoreHealthIndicator
 │   ├── mcp/
@@ -492,14 +591,16 @@ README 原先承认「同一 sessionId 的两个并发请求会写同一份记�
 │   ├── observability/
 │   │   ├── AgentMetrics.java            # AgentScope Tracer → Micrometer
 │   │   └── ObservabilityConfig.java     # Tracer 注册开关
-│   ├── repository/                      # JPA 仓库
+│   ├── repository/                      # JPA 仓库（Book / BorrowRecord / Ticket / TicketLog）
 │   ├── service/
 │   │   ├── AgentSessionManager.java     # 按 sessionId 分配 agent，隔离对话记忆
 │   │   ├── RecommendationService.java   # 语义推荐 + 阈值过滤 + 缓存
 │   │   ├── EmbeddingService.java        # 文本向量化（双 provider）
 │   │   ├── VectorStore.java             # 内存向量索引 + 余弦相似度
 │   │   └── VectorInitService.java       # 启动时构建索引
-│   └── tools/LibraryTool.java           # 5 个 @Tool，LLM 参数适配层
+│   └── tools/
+│       ├── TicketTool.java              # 工单 5 个 @Tool + 权限校验 + 状态机拦截
+│       └── LibraryTool.java             # 图书 5 个 @Tool，LLM 参数适配层
 ├── src/main/resources/
 │   ├── application*.yml                 # 多环境配置
 │   ├── books.json                       # 种子书目（现场可整份替换）
@@ -516,6 +617,8 @@ README 原先承认「同一 sessionId 的两个并发请求会写同一份记�
 
 ## 已知取舍
 
+- **1.5B 的工具选择上限**：实测工具数超过 ~5 个时，本地 1.5B 模型会放弃调用、转去追问用户；10 个工具时 100% 不调。生产若要多工具并存，应改成大小模型分工（大模型规划、小模型生成），或把工具按场景拆分到不同 agent
+- **本地模型后端只实现了非流式 tool_calls**：流式下要自己拼 `tool_calls` 的增量分片，收益不大、出错难查，因此切本地模型时 `stream=false`
 - **相似度阈值只是粗校准**：`library.recommend.min-score` 默认 0.35，是拿 50 本馆藏的 `topScore` 分布取的中间偏下值（相关查询 0.421~0.619、无关查询 0.256）。黄金集现在能给出 Recall@3，但样本仍只有 50 本种子书，不代表真实馆藏分布；换 Embedding 模型后必须重跑评估并重新校准
 - **黄金集是回归基线，不是 benchmark**：60 条覆盖的是当前工具集与提示词的关键路径，不能证明开放域问答质量；LLM Judge 同一答案多次打分可能有波动；期望 ISBN 与种子书目绑定，换 `books.json` 后要同步维护
 - **MCP 鉴权是单 token**：只区分"能访问 / 不能访问"，没有按用户或 scope 的细粒度授权；多租户部署应放到网关或换成 OAuth
